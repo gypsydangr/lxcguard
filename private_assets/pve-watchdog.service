@@ -1,0 +1,7 @@
+[Unit]
+Description=Proxmox LXC Storage Panic Guard Watchdog
+After=network.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/pve_storage_watchdog.sh

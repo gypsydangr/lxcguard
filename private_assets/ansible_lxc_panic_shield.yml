@@ -1,0 +1,55 @@
+---
+# ansible_lxc_panic_shield.yml
+# Multi-Node Proxmox VE Cluster LXC Journal Cap & Watchdog Deployment Playbook
+- name: Deploy LXC Panic Shield Across Proxmox VE Nodes
+  hosts: pve_cluster
+  become: yes
+  vars:
+    journal_max_use: "100M"
+    journal_max_file: "25M"
+    journal_retention: "7d"
+    storage_threshold: 85
+    webhook_url: ""
+
+  tasks:
+    - name: Get running LXC container IDs
+      command: pct list
+      register: pct_list_output
+      changed_when: false
+
+    - name: Parse running VMIDs
+      set_fact:
+        running_vmids: "{{ pct_list_output.stdout_lines[1:] | select('match', '.*running.*') | map('regex_replace', '^\\s*(\\d+).*', '\\1') | list }}"
+
+    - name: Enforce journal limits inside running LXC containers
+      command: >
+        pct exec {{ item }} -- sh -c "
+        sed -i 's/^#\?SystemMaxUse=.*/SystemMaxUse={{ journal_max_use }}/' /etc/systemd/journald.conf &&
+        sed -i 's/^#\?SystemMaxFileSize=.*/SystemMaxFileSize={{ journal_max_file }}/' /etc/systemd/journald.conf &&
+        sed -i 's/^#\?MaxRetentionSec=.*/MaxRetentionSec={{ journal_retention }}/' /etc/systemd/journald.conf &&
+        systemctl restart systemd-journald
+        "
+      loop: "{{ running_vmids }}"
+      when: running_vmids | length > 0
+
+    - name: Copy host storage watchdog script
+      copy:
+        src: pve_storage_watchdog.sh
+        dest: /usr/local/bin/pve_storage_watchdog.sh
+        mode: '0755'
+
+    - name: Copy systemd watchdog service and timer
+      copy:
+        src: "{{ item }}"
+        dest: "/etc/systemd/system/{{ item }}"
+        mode: '0644'
+      loop:
+        - pve-watchdog.service
+        - pve-watchdog.timer
+
+    - name: Reload systemd and enable watchdog timer
+      systemd:
+        daemon_reload: yes
+        name: pve-watchdog.timer
+        enabled: yes
+        state: started
